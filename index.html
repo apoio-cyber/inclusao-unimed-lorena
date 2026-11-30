@@ -427,6 +427,7 @@ if (typeof module!=="undefined") module.exports=DADOS_UNIMED;
     d: 'Demissão sem justa causa de aposentado que continuou trabalhando na empresa',
     e: 'Aposentadoria (não continuará trabalhando na empresa)',
     f: 'Outros',
+    g: 'Exclusão a pedido do colaborador (continua na empresa)',
   };
   const MENSALIDADE = 427.78; // valor fixo por pessoa
   const TEM_DIREITO = ['b', 'd', 'e']; // arts. 30 e 31 da Lei 9.656/98
@@ -454,8 +455,11 @@ if (typeof module!=="undefined") module.exports=DADOS_UNIMED;
     return { anos: y, meses: m, dias: d };
   }
   function documentos(x) {
+    // exclusão a pedido do colaborador (RN 412): formulário da Unimed + movimentação cadastral
+    if (x.motivo === 'g') return { direito: false, rn412: true, solicitacao: false, comunicadoEmpresa: false, opcaoManutencao: false, movimentacao: true, extincao: false };
     const direito = TEM_DIREITO.includes(x.motivo) && x.contribuiu === true;
     return {
+      rn412: false,
       direito,
       solicitacao: true,
       comunicadoEmpresa: direito,
@@ -505,8 +509,56 @@ if (typeof module!=="undefined") module.exports=DADOS_UNIMED;
     }
     const out = {};
 
+    // ---------- 6. Exclusão a pedido do beneficiário (RN 412) ----------
+    if (docs.rn412) {
+      const c = await abrir(arq.rn412);
+      const soDep = x.escopo === 'dep';
+      // pág. 1: "Ciente, Lorena, dia de mês de ano."
+      c.txt(0, 'Lorena', 249, 651, 11, { center: true });
+      c.txt(0, String(+dp.d), 316, 651, 11, { center: true });
+      c.txt(0, MESES[+dp.m - 1], 411, 651, 11, { center: true });
+      c.txt(0, dp.a, 512.5, 651, 11, { center: true });
+      // pág. 2: operação, motivo, devolução da carteirinha
+      if (soDep) c.par(1, 60.5, 69, 132, 143); else c.par(1, 60.5, 69, 121, 132);
+      const motivoTxt = 'A pedido do beneficiário titular';
+      c.txt(1, motivoTxt, 58, 173, 10, { maxW: 250 });
+      const dev = (pi, top) => { if (x.devolve === 'sim') c.par(pi, 317, 325, top, top + 11); if (x.devolve === 'nao') c.par(pi, 378, 385, top, top + 11); };
+      dev(1, 164.5);
+      // titular
+      c.txt(1, nomeT, 58, 215, 10.5, { maxW: 328 });
+      c.txt(1, x.titular.codigo, 428, 202, 9, { maxW: 140 });
+      c.txt(1, fmtCPF(x.titular.cpf), 415, 213.5, 9, { maxW: 150 });
+      // endereço (até 3 linhas)
+      {
+        const end = limpa(x.titular.endereco || '').trim(), sz = 10, maxW = 505, ls = [];
+        let lin = '';
+        end.split(/\s+/).forEach(w => { const t = lin ? lin + ' ' + w : w; if (c.f.r.widthOfTextAtSize(t, sz) > maxW && lin) { ls.push(lin); lin = w; } else lin = t; });
+        if (lin) ls.push(lin);
+        ls.slice(0, 3).forEach((l, i) => c.txt(1, l, 58, 250 + i * 11.5, sz, { maxW }));
+      }
+      // dependentes (o formulário tem 3 quadros)
+      deps.slice(0, 3).forEach((d, i) => {
+        const o = i * 99.7;
+        c.txt(1, nomeProprio(d.nome), 58, 327 + o, 10, { maxW: 340 });
+        c.txt(1, d.codigo, 407, 327 + o, 9, { maxW: 162 });
+        c.txt(1, fmtCPF(d.cpf), 82, 344.5 + o, 9, { maxW: 225 });
+        c.txt(1, d.parentesco, 372, 344.5 + o, 9, { maxW: 196 });
+        c.txt(1, motivoTxt, 133, 376 + o, 9, { maxW: 175 });
+        dev(1, 377.2 + o);
+      });
+      // comprovante por e-mail
+      if (x.email) { c.par(1, 59.5, 68, 617.5, 628.5); c.txt(1, String(x.email).trim().toLowerCase(), 147, 637.5, 10, { maxW: 400 }); }
+      else c.par(1, 101, 109.5, 617, 628);
+      // data e nome embaixo da linha de assinatura
+      c.txt(1, dp.d, 457, 677.5, 10.5, { center: true });
+      c.txt(1, dp.m, 489.5, 677.5, 10.5, { center: true });
+      c.txt(1, dp.a, 523, 677.5, 10.5, { center: true, maxW: 28 });
+      c.txt(1, nomeT, 57, 708, 9, { maxW: 200 });
+      out.rn412 = await c.doc.save();
+    }
+
     // ---------- 1. Solicitação de exclusão ----------
-    {
+    if (docs.solicitacao) {
       const c = await abrir(arq.solicitacao);
       const carimbo = await c.doc.embedPng(arq.carimbo);
       c.txt(0, nomeT, 263, 189.5, 11, { maxW: 280 });
@@ -563,10 +615,10 @@ if (typeof module!=="undefined") module.exports=DADOS_UNIMED;
       if (deps.length >= 4) { const [cp] = await c.doc.copyPages(c.doc, [1]); c.doc.addPage(cp); c.pages.push(cp); }
       const carimbo = await c.doc.embedPng(arq.carimbo);
       c.xis(0, 172.1, 118.8, 179.7, 126.4);              // EXCLUSÃO
-      c.xis(0, 224.9, 146.1, 232.5, 153.7);              // TITULAR
+      if (!(x.motivo === 'g' && x.escopo === 'dep')) c.xis(0, 224.9, 146.1, 232.5, 153.7); // TITULAR (não marca quando sai só o dependente)
       if (deps.length) c.xis(0, 314.2, 146.1, 321.8, 153.7); // DEPENDENTE
       const S = 9;
-      const obs = `Exclusão em ${fmtData(x.data)}`;
+      const obs = x.motivo === 'g' ? `Exclusão a pedido em ${fmtData(x.data)}` : `Exclusão em ${fmtData(x.data)}`;
       c.txt(0, nomeT, 57, 206.5, 10.5, { maxW: 510 });
       c.txt(0, fmtCPF(x.titular.cpf), 57, 312, S, { maxW: 165 });
       c.txt(0, x.titular.codigo, 57, 442, S, { maxW: 340 });
@@ -590,7 +642,7 @@ if (typeof module!=="undefined") module.exports=DADOS_UNIMED;
     }
 
     // ---------- 5. Comunicado de extinção do vínculo (portabilidade) ----------
-    {
+    if (docs.extincao) {
       const c = await abrir(arq.extincao);
       c.branco(0, 330, 84, 495, 98);
       c.txt(0, `Lorena, ${+dp.d} de ${MESES[+dp.m - 1]} de ${dp.a}.`, 488.9, 94, 11, { right: true, cor: PRETO });
@@ -623,7 +675,7 @@ let S = {step:0, data:hoje,
   titular:{...vazioPessoa(), email:'',telefone:'',endereco:'',numero:'',complemento:'',bairro:'',cidade:'',cep:'',admissao:'',profissao:''},
   deps:[], resp:{}, esp:{}, leu:false};
 try{const s=sessionStorage.getItem('ficha-unimed'); if(s) S={...S,...JSON.parse(s)}; }catch(e){}
-const vazioX=()=>({step:0, data:hoje, dataDemissao:'', admissao:'', titular:{nome:'',cpf:'',codigo:'',valor:''}, motivo:'', motivoOutro:'', contribuiu:'', opcao:'', deps:[]});
+const vazioX=()=>({step:0, data:hoje, dataDemissao:'', admissao:'', titular:{nome:'',cpf:'',codigo:'',valor:'',endereco:''}, motivo:'', motivoOutro:'', contribuiu:'', opcao:'', escopo:'', devolve:'', email:'', deps:[]});
 let X=vazioX(), MODO='';
 try{const x=sessionStorage.getItem('ficha-unimed-x'); if(x) X={...X,...JSON.parse(x)}; MODO=sessionStorage.getItem('ficha-unimed-modo')||'';}catch(e){}
 S.data=hoje; X.data=hoje;
@@ -854,7 +906,7 @@ const PASSOS_EXC=['Ex-empregado','Dependentes','Gerar'];
 function vEscolha(){
   return `<div class="choose">
     <button type="button" class="opt" data-modo="inclusao"><span class="who">Para o funcionário</span><h2>Inclusão</h2><p>Entrar no plano de saúde, com ou sem dependentes. Gera a Declaração de Saúde, a Declaração MPS/GLC e a Movimentação Cadastral.</p></button>
-    <button type="button" class="opt" data-modo="exclusao"><span class="who">Para o RH</span><h2>Exclusão</h2><p>Tirar do plano um funcionário desligado e os dependentes dele. Gera a solicitação de exclusão e os comunicados obrigatórios.</p></button>
+    <button type="button" class="opt" data-modo="exclusao"><span class="who">Para o RH</span><h2>Exclusão</h2><p>Tirar do plano um funcionário desligado e os dependentes dele, ou excluir a pedido do colaborador (RN 412). Gera os formulários e comunicados obrigatórios.</p></button>
   </div>`;
 }
 function navSteps(nomes,atual){
@@ -982,8 +1034,25 @@ function xPeriodoTxt() {
   const pl = (n, s, pl) => `${n} ${n === 1 ? s : pl}`;
   return `${pl(p.anos, 'ano', 'anos')}, ${pl(p.meses, 'mês', 'meses')} e ${pl(p.dias, 'dia', 'dias')}`;
 }
+function xPedido() { return X.motivo === 'g'; }
 function vxTitular() {
   const t = X.titular;
+  if (xPedido()) {
+    let h = `<section class="card"><h2>Motivo da exclusão <span class="req">*</span></h2>
+      ${radios('motivo', Object.entries(MX.MOTIVOS), X.motivo)}</section>`;
+    h += `<section class="card"><h2>Titular do plano</h2><div class="grid">
+      ${campo(t, 'xt', 'nome', 'Nome completo, sem abreviar', { cls: 's6' })}
+      ${campo(t, 'xt', 'cpf', 'CPF', { cls: 's2', im: 'numeric', mask: 'cpf', ph: '000.000.000-00' })}
+      ${campo(t, 'xt', 'codigo', 'Código do beneficiário', { cls: 's2', im: 'numeric', mask: 'cart', ph: '0090.2195.000002-00-0', hint: 'Número da carteirinha Unimed. Pode digitar sem os zeros do início.' })}
+      ${campo(t, 'xt', 'endereco', 'Endereço atual (rua, número, bairro, cidade, CEP)', { cls: 's6' })}
+      ${campo(X, 'x', 'email', 'E-mail para receber o comprovante da exclusão', { cls: 's4', type: 'email', req: false, hint: 'Se deixar em branco, o formulário sai marcado que não aceita receber por e-mail.' })}
+    </div></section>`;
+    h += `<section class="card"><h2>Quem sai do plano? <span class="req">*</span></h2>
+      ${radios('escopo', [['tudo', 'O titular e todos os dependentes'], ['dep', 'Só dependente(s) — o titular continua no plano']], X.escopo)}</section>`;
+    h += `<section class="card"><h2>Devolução da carteirinha <span class="req">*</span></h2>
+      ${radios('devolve', [['sim', 'Sim, vai devolver a carteirinha'], ['nao', 'Não vai devolver']], X.devolve)}</section>`;
+    return h;
+  }
   let h = `<section class="card"><h2>Ex-empregado (titular)</h2><div class="grid">
     ${campo(t, 'xt', 'nome', 'Nome completo, sem abreviar', { cls: 's6' })}
     ${campo(t, 'xt', 'cpf', 'CPF', { cls: 's2', im: 'numeric', mask: 'cpf', ph: '000.000.000-00' })}
@@ -1007,7 +1076,8 @@ function vxTitular() {
   return h;
 }
 function vxDeps() {
-  let h = `<section class="card"><h2>Dependentes a excluir</h2><p class="lead" style="margin:0">Inclua os dependentes que saem do plano junto com o titular (até 4). Se não houver, é só continuar.</p></section>`;
+  const lim = xPedido() ? 3 : 4;
+  let h = `<section class="card"><h2>Dependentes a excluir</h2><p class="lead" style="margin:0">${xPedido() && X.escopo === 'dep' ? 'Inclua o(s) dependente(s) que vão sair do plano (até 3).' : `Inclua os dependentes que saem do plano junto com o titular (até ${lim}). Se não houver, é só continuar.`}</p></section>`;
   X.deps.forEach((d, i) => {
     h += `<section class="card"><div class="dephead"><span class="tag">Dependente ${i + 1}</span><button type="button" class="btn ghost" data-xrm="${i}">Remover</button></div><div class="grid">
       ${campo(d, 'xd' + i, 'nome', 'Nome completo', { cls: 's6' })}
@@ -1016,10 +1086,11 @@ function vxDeps() {
       ${campo(d, 'xd' + i, 'parentesco', 'Parentesco', { cls: 's2', opts: PARENT })}
     </div></section>`;
   });
-  if (X.deps.length < 4) h += `<button type="button" class="btn" id="xadddep">+ Adicionar dependente</button>`;
+  if (X.deps.length < lim) h += `<button type="button" class="btn" id="xadddep">+ Adicionar dependente</button>`;
   return h;
 }
 const XDOCS = [
+  ['rn412', '6. Exclusão a pedido do beneficiário (RN 412)', 'Assinatura do titular nas 2 páginas'],
   ['solicitacao', '1. Solicitação de exclusão do titular', 'Assinatura e carimbo da empresa (já sai carimbado)'],
   ['comunicadoEmpresa', '2. Comunicado da empresa ao ex-empregado', 'Assinatura do ex-empregado'],
   ['opcaoManutencao', '3. Declaração de opção de manutenção', 'Assinatura do ex-empregado'],
@@ -1028,6 +1099,8 @@ const XDOCS = [
 ];
 function xDocsMotivo(k, docs) {
   if (docs[k]) return '';
+  if (k === 'rn412') return 'Só para exclusão a pedido do colaborador';
+  if (xPedido() && (k === 'solicitacao' || k === 'extincao')) return 'Não se aplica: o colaborador continua na empresa';
   if (k === 'comunicadoEmpresa') return 'Só para demissão sem justa causa ou aposentadoria, quando o funcionário contribuía';
   if (k === 'opcaoManutencao') return 'Só quando o ex-empregado opta por manter o plano';
   return '';
@@ -1037,9 +1110,9 @@ function vxGerar() {
   const lista = XDOCS.map(([k, n, ass]) => `<div class="docrow${docs[k] ? '' : ' off'}"><div class="t"><b>${n}</b><small>${docs[k] ? ass : xDocsMotivo(k, docs)}</small></div>
     ${docs[k] ? `<button type="button" class="btn" data-xdl="${k}">Baixar</button>` : '<span class="pill no">Não se aplica</span>'}</div>`).join('');
   return `<section class="card"><h2>Conferência</h2><dl class="sum">
-    <dt>Ex-empregado</dt><dd>${esc(MX.nomeProprio(X.titular.nome))}</dd>
+    <dt>${xPedido() ? 'Titular' : 'Ex-empregado'}</dt><dd>${esc(MX.nomeProprio(X.titular.nome))}</dd>
     <dt>Motivo</dt><dd>${esc(MX.MOTIVOS[X.motivo] || '')}</dd>
-    <dt>Data da demissão</dt><dd class="num">${M.fmtData(X.dataDemissao)}</dd>
+    ${xPedido() ? `<dt>Quem sai</dt><dd>${X.escopo === 'dep' ? 'Só dependente(s)' : 'Titular e dependentes'}</dd>` : `<dt>Data da demissão</dt><dd class="num">${M.fmtData(X.dataDemissao)}</dd>`}
     <dt>Data da exclusão</dt><dd class="num">${M.fmtData(X.data)}</dd>
     <dt>Mensalidade por pessoa</dt><dd class="num">R$ 427,78</dd>
     <dt>Dependentes excluídos</dt><dd class="num">${X.deps.length}</dd>
@@ -1051,13 +1124,16 @@ function vxGerar() {
     <div id="dlmsg" class="note" role="status"></div>
   </section>
   <section class="card"><h2>Próximos passos</h2><ol class="steps-list">
+    ${xPedido() ? `<li>Imprima e peça para o <b>titular</b> assinar as 2 páginas do formulário RN 412 e a Movimentação Cadastral.</li>
+    <li>Envie os dois à Unimed de Lorena. A exclusão a pedido tem efeito imediato a partir da ciência da operadora.</li></ol>
+  <button type="button" class="btn ghost" id="limpar">Apagar os dados desta tela</button></section>` : ''}${xPedido() ? '' : `
     <li>Imprima os formulários e colha as assinaturas indicadas em cada um.</li>
     ${docs.comunicadoEmpresa ? '<li>Entregue o <b>Comunicado da empresa</b> no ato da rescisão. O ex-empregado tem <b>30 dias</b> para decidir se mantém o plano.</li>' : ''}
     ${docs.direito ? '<li>Se ele optar por manter, deve ir à sede da Unimed de Lorena nesse prazo com comprovante de endereço, comprovante da contribuição (holerite com o desconto) e cópia da CTPS com início e fim do contrato.</li>' : ''}
     <li>Entregue o <b>Comunicado de extinção do vínculo</b> e peça para ele assinar o protocolo. A portabilidade de carências pode ser pedida em até <b>60 dias</b>.</li>
     <li>Envie à Unimed a Solicitação de exclusão e a Movimentação Cadastral assinadas.</li>
   </ol>
-  <button type="button" class="btn ghost" id="limpar">Apagar os dados desta tela</button></section>`;
+  <button type="button" class="btn ghost" id="limpar">Apagar os dados desta tela</button></section>`}`;
 }
 const XVIEWS = [vxTitular, vxDeps, vxGerar];
 function renderX() {
@@ -1076,6 +1152,18 @@ function validarX(step) {
   const req = (o, path, k, nome) => { if (!String(o[k] ?? '').trim()) { e.push(nome); bad.push(`${path}.${k}`); } };
   const valorOk = v => parseFloat(String(v || '').replace(/\./g, '').replace(',', '.')) > 0;
   X.titular.codigo = normCart(X.titular.codigo); X.deps.forEach(d => d.codigo = normCart(d.codigo));
+  if (step === 0 && xPedido()) {
+    const t = X.titular;
+    req(t, 'xt', 'nome', 'Nome do titular');
+    if (!cpfOk(t.cpf)) { e.push('CPF do titular inválido'); bad.push('xt.cpf'); }
+    if (String(t.codigo || '').replace(/\D/g, '').length !== 17) { e.push('Código do beneficiário do titular: 17 números, como 0090.2195.000002-00-0'); bad.push('xt.codigo'); }
+    req(t, 'xt', 'endereco', 'Endereço atual do titular');
+    if (X.email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(X.email).trim())) { e.push('E-mail inválido'); bad.push('x.email'); }
+    if (!X.escopo) { e.push('Informe quem sai do plano'); bad.push('r-escopo'); }
+    if (!X.devolve) { e.push('Informe se vai devolver a carteirinha'); bad.push('r-devolve'); }
+    return { e, bad };
+  }
+  if (step === 1 && xPedido() && X.escopo === 'dep' && !X.deps.length) { e.push('Inclua o(s) dependente(s) que vão sair do plano'); }
   if (step === 0) {
     const t = X.titular;
     req(t, 'xt', 'nome', 'Nome do ex-empregado');
@@ -1128,9 +1216,9 @@ async function gerarX() {
   if (cacheX) return cacheX;
   if (!arqsX) {
     const get = async n => { const r = await fetch(n); if (!r.ok) throw new Error('Não consegui carregar ' + n); return new Uint8Array(await r.arrayBuffer()); };
-    const nomes = ['exclusao/1_solicitacao.pdf', 'exclusao/2_comunicado_empresa.pdf', 'exclusao/3_opcao_manutencao.pdf', 'exclusao/4_movimentacao.pdf', 'exclusao/5_extincao_vinculo.pdf', 'carimbo_empresa.png', 'timbrado_cucinare.png'];
-    const [solicitacao, comunicadoEmpresa, opcaoManutencao, movimentacao, extincao, carimbo, timbrado] = await Promise.all(nomes.map(get));
-    arqsX = { solicitacao, comunicadoEmpresa, opcaoManutencao, movimentacao, extincao, carimbo, timbrado };
+    const nomes = ['exclusao/1_solicitacao.pdf', 'exclusao/2_comunicado_empresa.pdf', 'exclusao/3_opcao_manutencao.pdf', 'exclusao/4_movimentacao.pdf', 'exclusao/5_extincao_vinculo.pdf', 'carimbo_empresa.png', 'timbrado_cucinare.png', 'exclusao/6_exclusao_rn412.pdf'];
+    const [solicitacao, comunicadoEmpresa, opcaoManutencao, movimentacao, extincao, carimbo, timbrado, rn412] = await Promise.all(nomes.map(get));
+    arqsX = { solicitacao, comunicadoEmpresa, opcaoManutencao, movimentacao, extincao, carimbo, timbrado, rn412 };
   }
   const dados = { ...X, contribuiu: X.contribuiu === 'sim' ? true : X.contribuiu === 'nao' ? false : null, dependentes: X.deps };
   const r = await MX.gerar(dados, arqsX, PDFLib);
@@ -1139,7 +1227,7 @@ async function gerarX() {
   r.arquivos.tudo = await tudo.save();
   return cacheX = r;
 }
-const XNOMES = { tudo: 'Exclusao Unimed', solicitacao: '1 Solicitacao de exclusao', comunicadoEmpresa: '2 Comunicado da empresa', opcaoManutencao: '3 Opcao de manutencao', movimentacao: '4 Movimentacao Cadastral', extincao: '5 Extincao do vinculo' };
+const XNOMES = { tudo: 'Exclusao Unimed', rn412: '6 Exclusao a pedido RN 412', solicitacao: '1 Solicitacao de exclusao', comunicadoEmpresa: '2 Comunicado da empresa', opcaoManutencao: '3 Opcao de manutencao', movimentacao: '4 Movimentacao Cadastral', extincao: '5 Extincao do vinculo' };
 async function baixarX(tipo, btn) {
   const msg = $('#dlmsg'); btn.disabled = true; msg.textContent = 'Preparando o PDF…';
   try {
@@ -1226,7 +1314,8 @@ window.addEventListener('load', function () { setTimeout(function () {
     X.titular.codigo = P.get('cart');
     if (P.get('dem')) X.dataDemissao = P.get('dem');
     if (P.get('adm')) X.admissao = P.get('adm');
-    X.motivo = P.get('mot') === 'pedido' ? 'c' : 'b';
+    X.motivo = P.get('mot') === 'vol' ? 'g' : P.get('mot') === 'pedido' ? 'c' : 'b';
+    if (P.get('end')) X.titular.endereco = P.get('end').toUpperCase();
     salvar(); render(); window.scrollTo({ top: 0 });
     P.aviso();
   } catch (e) { console.log('pré-preenchimento: ' + e.message); }
